@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Asistencia Biométrica - Google Sheets</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 16px; background: #f4f6f9; color: #1f2937; text-align: center; }
+    .card { max-width: 520px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); }
+    h1 { font-size: 1.3rem; margin-top: 0; }
+    .video-wrap { position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: #000; margin-bottom: 12px; }
+    video { width: 100%; display: block; transform: scaleX(-1); }
+    #status { padding: 10px; border-radius: 6px; font-weight: 600; margin-bottom: 12px; background: #e0f2fe; color: #0369a1; }
+    .ok { background: #dcfce7 !important; color: #166534 !important; }
+    .err { background: #fee2e2 !important; color: #991b1b !important; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tabs button { flex: 1; padding: 10px; border: none; border-radius: 6px; cursor: pointer; background: #e5e7eb; font-weight: 600; }
+    .tabs button.active { background: #2563eb; color: #fff; }
+    input { width: 100%; padding: 10px; margin-bottom: 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 1rem; }
+    button.primary { width: 100%; padding: 12px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer; }
+    button.primary:disabled { background: #93c5fd; cursor: not-allowed; }
+    .hidden { display: none; }
+    ul { text-align: left; padding-left: 20px; font-size: 0.9rem; color: #374151; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Control de Asistencia Biométrica</h1>
+    <div id="status">Cargando modelos de IA...</div>
+
+    <div class="tabs">
+      <button id="tabScan" class="active" onclick="cambiarModo('scan')">Escáner</button>
+      <button id="tabReg" onclick="cambiarModo('reg')">Registrar Estudiante</button>
+    </div>
+
+    <div class="video-wrap">
+      <video id="video" autoplay muted playsinline></video>
+    </div>
+
+    <div id="panelScan">
+      <button id="btnScan" class="primary" onclick="iniciarEscaneo()" disabled>Iniciar Escaneo</button>
+      <h3>Registros recientes en esta sesión</h3>
+      <ul id="listaReciente"></ul>
+    </div>
+
+    <div id="panelReg" class="hidden">
+      <input type="text" id="estId" placeholder="ID o Código del Estudiante">
+      <input type="text" id="estNombre" placeholder="Nombre Completo">
+      <button id="btnReg" class="primary" onclick="registrarEstudiante()" disabled>Capturar y Guardar en Sheets</button>
+    </div>
+  </div>
+
+  <script>
+    // PEGA AQUÍ LA URL DE TU IMPLEMENTACIÓN DE APPS SCRIPT
+    const SCRIPT_URL = 'AQUI_TU_URL_DE_APPS_SCRIPT';
+
+    const video = document.getElementById('video');
+    const statusEl = document.getElementById('status');
+    let estudiantesDB = [];
+    let scanInterval = null;
+    const registradosHoy = new Set();
+
+    function setStatus(msg, tipo = '') {
+      statusEl.textContent = msg;
+      statusEl.className = tipo;
+    }
+
+    function cambiarModo(modo) {
+      document.getElementById('panelScan').classList.toggle('hidden', modo !== 'scan');
+      document.getElementById('panelReg').classList.toggle('hidden', modo !== 'reg');
+      document.getElementById('tabScan').classList.toggle('active', modo === 'scan');
+      document.getElementById('tabReg').classList.toggle('active', modo === 'reg');
+      if (modo === 'reg' && scanInterval) {
+        clearInterval(scanInterval);
+        scanInterval = null;
+      }
+    }
+
+    async function iniciarSistema() {
+      try {
+        const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+        await Promise.all([
+          faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+          faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+          faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+        ]);
+
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+        video.srcObject = stream;
+
+        setStatus('Sincronizando estudiantes con Google Sheets...');
+        await cargarEstudiantes();
+
+        document.getElementById('btnScan').disabled = false;
+        document.getElementById('btnReg').disabled = false;
+        setStatus(`Listo. ${estudiantesDB.length} estudiante(s) cargado(s).`, 'ok');
+      } catch (err) {
+        setStatus('Error al iniciar: ' + err.message, 'err');
+      }
+    }
+
+    async function cargarEstudiantes() {
+      if (SCRIPT_URL.includes('AQUI_TU_URL')) {
+        setStatus('Falta configurar SCRIPT_URL en el código.', 'err');
+        return;
+      }
+      const res = await fetch(SCRIPT_URL);
+      const data = await res.json();
+      estudiantesDB = data.estudiantes || [];
+    }
+
+    async function registrarEstudiante() {
+      const id = document.getElementById('estId').value.trim();
+      const nombre = document.getElementById('estNombre').value.trim();
+      if (!id || !nombre) return setStatus('Ingresa ID y Nombre.', 'err');
+
+      setStatus('Detectando rostro...');
+      const det = await faceapi
+        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+
+      if (!det) return setStatus('No se detectó un rostro claro. Acércate a la luz.', 'err');
+
+      const payload = {
+        tipo: 'REGISTRO',
+        id,
+        nombre,
+        descriptor: Array.from(det.descriptor)
+      };
+
+      setStatus('Guardando en Google Sheets...');
+      await fetch(SCRIPT_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+      });
+
+      estudiantesDB.push({ id, nombre, descriptor: payload.descriptor });
+      document.getElementById('estId').value = '';
+      document.getElementById('estNombre').value = '';
+      setStatus(`Estudiante ${nombre} guardado en Google Sheets.`, 'ok');
+    }
+
+    function iniciarEscaneo() {
+      if (estudiantesDB.length === 0) {
+        return setStatus('No hay estudiantes registrados todavía.', 'err');
+      }
+      if (scanInterval) clearInterval(scanInterval);
+
+      const labeledDescriptors = estudiantesDB.map(e =>
+        new faceapi.LabeledFaceDescriptors(`${e.id}|${e.nombre}`, [new Float32Array(e.descriptor)])
+      );
+      const faceMatcher = new faceapi.FaceMatcher(labeledDescriptors, 0.52);
+
+      setStatus('Escaneando rostros...');
+      scanInterval = setInterval(async () => {
+        const det = await faceapi
+          .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+
+        if (!det) return;
+        const match = faceMatcher.findBestMatch(det.descriptor);
+        if (match.label === 'unknown') {
+          setStatus('Rostro no reconocido.', 'err');
+          return;
+        }
+
+        const [id, nombre] = match.label.split('|');
+        const hoy = new Date().toISOString().split('T')[0];
+        const key = `${id}-${hoy}`;
+
+        if (registradosHoy.has(key)) {
+          setStatus(`${nombre} ya registró asistencia hoy.`, 'ok');
+          return;
+        }
+
+        registradosHoy.add(key);
+        const hora = new Date().toLocaleTimeString();
+
+        setStatus(`Registrando a ${nombre}...`, 'ok');
+        await fetch(SCRIPT_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ tipo: 'ASISTENCIA', id, nombre, fecha: hoy, hora })
+        });
+
+        const li = document.createElement('li');
+        li.textContent = `${hora} - ${nombre} (${id})`;
+        document.getElementById('listaReciente').prepend(li);
+        setStatus(`Asistencia enviada: ${nombre}`, 'ok');
+      }, 1500);
+    }
+
+    window.addEventListener('DOMContentLoaded', iniciarSistema);
+  </script>
+</body>
+</html>
