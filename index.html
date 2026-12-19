@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Asistencia Biométrica - Google Sheets</title>
+  <title>Asistencia Biométrica con GPS - Google Sheets</title>
   <script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
@@ -12,15 +12,17 @@
     h1 { font-size: 1.3rem; margin-top: 0; }
     .video-wrap { position: relative; width: 100%; border-radius: 8px; overflow: hidden; background: #000; margin-bottom: 12px; }
     video { width: 100%; display: block; transform: scaleX(-1); }
-    #status { padding: 10px; border-radius: 6px; font-weight: 600; margin-bottom: 12px; background: #e0f2fe; color: #0369a1; }
+    #status, #gpsStatus { padding: 10px; border-radius: 6px; font-weight: 600; margin-bottom: 10px; font-size: 0.92rem; background: #e0f2fe; color: #0369a1; }
     .ok { background: #dcfce7 !important; color: #166534 !important; }
     .err { background: #fee2e2 !important; color: #991b1b !important; }
+    .warn { background: #fef9c3 !important; color: #854d0e !important; }
     .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
     .tabs button { flex: 1; padding: 10px; border: none; border-radius: 6px; cursor: pointer; background: #e5e7eb; font-weight: 600; }
     .tabs button.active { background: #2563eb; color: #fff; }
     input { width: 100%; padding: 10px; margin-bottom: 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 1rem; }
-    button.primary { width: 100%; padding: 12px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer; }
-    button.primary:disabled { background: #93c5fd; cursor: not-allowed; }
+    button.primary { width: 100%; padding: 12px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer; margin-bottom: 8px; }
+    button.secondary { width: 100%; padding: 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; color: #374151; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
     .hidden { display: none; }
     ul { text-align: left; padding-left: 20px; font-size: 0.9rem; color: #374151; }
   </style>
@@ -28,6 +30,7 @@
 <body>
   <div class="card">
     <h1>Control de Asistencia Biométrica</h1>
+    <div id="gpsStatus" class="warn">Verificando ubicación GPS...</div>
     <div id="status">Cargando modelos de IA...</div>
 
     <div class="tabs">
@@ -41,6 +44,7 @@
 
     <div id="panelScan">
       <button id="btnScan" class="primary" onclick="iniciarEscaneo()" disabled>Iniciar Escaneo</button>
+      <button class="secondary" onclick="verificarUbicacion()">Actualizar GPS</button>
       <h3>Registros recientes en esta sesión</h3>
       <ul id="listaReciente"></ul>
     </div>
@@ -53,19 +57,82 @@
   </div>
 
   <script>
-    // PEGA AQUÍ LA URL DE TU IMPLEMENTACIÓN DE APPS SCRIPT
-    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyxpJNt1UQA8yWNs3-0bKSXhhHKAWf5VyEP5CWcVi_6rtAtFLR5wJRL4gRZD2Ow0LHnsg/exec
-';
+    // 1. PEGA AQUÍ LA URL DE TU IMPLEMENTACIÓN DE APPS SCRIPT
+    const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyxpJNt1UQA8yWNs3-0bKSXhhHKAWf5VyEP5CWcVi_6rtAtFLR5wJRL4gRZD2Ow0LHnsg/exec';
+
+    // 2. CONFIGURA LAS COORDENADAS EXACTAS DE TU COLEGIO Y EL RADIO EN METROS
+    const COLEGIO_LAT = 0.659355;
+
+;   // Ejemplo: reemplaza con la latitud real
+    const COLEGIO_LNG = -76.864728; // Ejemplo: reemplaza con la longitud real
+    const RADIO_PERMITIDO_METROS = 200;
 
     const video = document.getElementById('video');
     const statusEl = document.getElementById('status');
+    const gpsEl = document.getElementById('gpsStatus');
+    
     let estudiantesDB = [];
     let scanInterval = null;
+    let ubicacionValida = false;
+    let distanciaActual = null;
     const registradosHoy = new Set();
 
     function setStatus(msg, tipo = '') {
       statusEl.textContent = msg;
       statusEl.className = tipo;
+    }
+
+    function setGpsStatus(msg, tipo = '') {
+      gpsEl.textContent = msg;
+      gpsEl.className = tipo;
+    }
+
+    // Cálculo de distancia entre dos coordenadas GPS (Fórmula de Haversine)
+    function calcularDistanciaMetros(lat1, lon1, lat2, lon2) {
+      const R = 6371000; // Radio de la Tierra en metros
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return Math.round(R * c);
+    }
+
+    function verificarUbicacion() {
+      return new Promise((resolve) => {
+        if (!navigator.geolocation) {
+          ubicacionValida = false;
+          setGpsStatus('Tu navegador no soporta geolocalización GPS.', 'err');
+          resolve(false);
+          return;
+        }
+
+        setGpsStatus('Obteniendo ubicación GPS...', 'warn');
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const { latitude, longitude } = pos.coords;
+            distanciaActual = calcularDistanciaMetros(latitude, longitude, COLEGIO_LAT, COLEGIO_LNG);
+
+            if (distanciaActual <= RADIO_PERMITIDO_METROS) {
+              ubicacionValida = true;
+              setGpsStatus(`Ubicación verificada (${distanciaActual} m del colegio).`, 'ok');
+              resolve(true);
+            } else {
+              ubicacionValida = false;
+              setGpsStatus(`Fuera de rango: estás a ${distanciaActual} m (máx. ${RADIO_PERMITIDO_METROS} m).`, 'err');
+              resolve(false);
+            }
+          },
+          (err) => {
+            ubicacionValida = false;
+            setGpsStatus('Activa el GPS y permite la ubicación para registrar asistencia.', 'err');
+            resolve(false);
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+        );
+      });
     }
 
     function cambiarModo(modo) {
@@ -81,6 +148,9 @@
 
     async function iniciarSistema() {
       try {
+        // Verificamos GPS en paralelo con la carga de modelos
+        verificarUbicacion();
+
         const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
         await Promise.all([
           faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
@@ -103,7 +173,7 @@
     }
 
     async function cargarEstudiantes() {
-      if (SCRIPT_URL.includes('AQUI_TU_URL')) {
+      if (SCRIPT_URL.includes('https://script.google.com/macros/s/AKfycbyxpJNt1UQA8yWNs3-0bKSXhhHKAWf5VyEP5CWcVi_6rtAtFLR5wJRL4gRZD2Ow0LHnsg/exec')) {
         setStatus('Falta configurar SCRIPT_URL en el código.', 'err');
         return;
       }
@@ -146,10 +216,17 @@
       setStatus(`Estudiante ${nombre} guardado en Google Sheets.`, 'ok');
     }
 
-    function iniciarEscaneo() {
+    async function iniciarEscaneo() {
       if (estudiantesDB.length === 0) {
         return setStatus('No hay estudiantes registrados todavía.', 'err');
       }
+
+      // Validar GPS antes de arrancar el escáner
+      const dentro = await verificarUbicacion();
+      if (!dentro) {
+        return setStatus('No puedes registrar asistencia fuera del colegio.', 'err');
+      }
+
       if (scanInterval) clearInterval(scanInterval);
 
       const labeledDescriptors = estudiantesDB.map(e =>
@@ -159,6 +236,8 @@
 
       setStatus('Escaneando rostros...');
       scanInterval = setInterval(async () => {
+        if (!ubicacionValida) return;
+
         const det = await faceapi
           .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
           .withFaceLandmarks()
@@ -188,11 +267,17 @@
           method: 'POST',
           mode: 'no-cors',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ tipo: 'ASISTENCIA', id, nombre, fecha: hoy, hora })
+          body: JSON.stringify({
+            tipo: 'ASISTENCIA',
+            id,
+            nombre,
+            fecha: hoy,
+            hora
+          })
         });
 
         const li = document.createElement('li');
-        li.textContent = `${hora} - ${nombre} (${id})`;
+        li.textContent = `${hora} - ${nombre} (${id}) [${distanciaActual} m]`;
         document.getElementById('listaReciente').prepend(li);
         setStatus(`Asistencia enviada: ${nombre}`, 'ok');
       }, 1500);
